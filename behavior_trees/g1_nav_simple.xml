@@ -1,0 +1,15 @@
+<!--
+  Minimal navigate-to-pose tree for a humanoid: replan at 1 Hz and follow the path.
+  Deliberately NO recovery behaviours (no automatic back-up / spin): on failure the robot
+  simply stops and the goal is aborted, which is the safer default for a walking robot.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <PipelineSequence name="NavigateWithReplanning">
+      <RateController hz="1.0">
+        <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+      </RateController>
+      <FollowPath path="{path}" controller_id="FollowPath"/>
+    </PipelineSequence>
+  </BehaviorTree>
+</root>

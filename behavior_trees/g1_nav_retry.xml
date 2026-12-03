@@ -1,0 +1,25 @@
+<!--
+  Default tree (v21): replan at 1 Hz and follow the path, as in g1_nav_simple.xml, but if
+  planning or following fails, clear both costmaps (drops stale marks) and try again, up to
+  3 times. No back-up or spin behaviours: the robot only ever walks along a fresh plan, and
+  obstacle_guard still stops it for anything in front.
+  server_timeout (ms): Foxy hard-codes 10 ms on the blackboard and ignores the
+  default_server_timeout parameter, so a busy planner aborted goals with "send_goal failed" (2 Dec).
+  Fall back to the old tree with: ros2 launch g1_autonomy nav.launch.py bt:=simple ...
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="3" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="1.0">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" server_timeout="2000"/>
+        </RateController>
+        <FollowPath path="{path}" controller_id="FollowPath" server_timeout="2000"/>
+      </PipelineSequence>
+      <Sequence name="ClearAndRetry">
+        <ClearEntireCostmap name="ClearLocal" service_name="local_costmap/clear_entirely_local_costmap"/>
+        <ClearEntireCostmap name="ClearGlobal" service_name="global_costmap/clear_entirely_global_costmap"/>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

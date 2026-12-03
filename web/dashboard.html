@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>G1 · Live Navigation</title>
+<style>
+  :root { --bg:#0b0f17; --panel:rgba(16,21,32,0.86); --line:#252d3d; --text:#e7eaf0;
+          --muted:#8b93a3; --blue:#5cc8ff; --green:#5fe0a0; --amber:#ffb454; --red:#ff5d5d;
+          --orange:#ff9f43; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font:14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+  canvas#gl { position:fixed; inset:0; width:100%; height:100%; display:block; cursor:crosshair; }
+  #labels { position:fixed; inset:0; pointer-events:none; }
+  .tag { position:absolute; transform:translate(-50%,-100%); padding:3px 8px; border-radius:6px;
+         font-size:12px; font-weight:600; white-space:nowrap; background:rgba(11,15,23,0.85);
+         border:1px solid currentColor; }
+  .tag.person { color:var(--orange); } .tag.object { color:#a7b3d1; font-weight:500; }
+  .tag.goal { color:var(--green); } .tag.pending { color:#fff; }
+  #panel { position:fixed; left:16px; top:16px; bottom:16px; width:310px; background:var(--panel);
+           border:1px solid var(--line); border-radius:14px; padding:18px; display:flex;
+           flex-direction:column; gap:14px; backdrop-filter:blur(8px); overflow-y:auto; }
+  h1 { margin:0; font-size:18px; letter-spacing:0.2px; }
+  .sub { color:var(--muted); font-size:12px; margin-top:2px; display:flex; align-items:center; gap:6px; }
+  .live { width:8px; height:8px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }
+  .live.off { background:var(--red); box-shadow:0 0 8px var(--red); }
+  .rows { display:grid; grid-template-columns:auto 1fr; gap:7px 12px; align-items:center; }
+  .k { color:var(--muted); font-size:13px; }
+  .v { justify-self:end; font-weight:600; font-variant-numeric:tabular-nums; }
+  .pill { padding:2px 9px; border-radius:999px; font-size:12px; font-weight:700; letter-spacing:0.3px;
+          border:1px solid currentColor; }
+  .ok { color:var(--green); } .warn { color:var(--amber); } .bad { color:var(--red); }
+  .info { color:var(--blue); } .dim { color:var(--muted); }
+  .big { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .stat { background:rgba(255,255,255,0.03); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .stat b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:12px; }
+  button { font:inherit; border-radius:10px; border:1px solid var(--line); background:#1a2131;
+           color:var(--text); padding:9px 12px; cursor:pointer; font-weight:600; }
+  button:hover { border-color:#3a4560; }
+  button:disabled { opacity:0.45; cursor:default; }
+  #stop { background:#c62f2f; border-color:#e04848; font-size:17px; padding:13px; letter-spacing:1px; }
+  #stop:hover { background:#d93a3a; }
+  .btnrow { display:flex; gap:8px; } .btnrow button { flex:1; }
+  #goalcard { border:1px solid var(--line); border-radius:10px; padding:10px; display:none; gap:8px; flex-direction:column; }
+  #goalcard .msg { font-size:12.5px; }
+  .layers { display:flex; flex-wrap:wrap; gap:6px; }
+  .layers label { font-size:12px; padding:4px 9px; border:1px solid var(--line); border-radius:999px; cursor:pointer;
+                  user-select:none; display:flex; gap:6px; align-items:center; }
+  .layers input { display:none; }
+  .layers label .dot { width:8px; height:8px; border-radius:50%; }
+  .layers label.off { opacity:0.4; }
+  .sec { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:1px; margin-bottom:-6px; }
+  #events { font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:3px; }
+  #events div span { color:#5d6577; margin-right:6px; font-variant-numeric:tabular-nums; }
+  #views { position:fixed; right:16px; top:16px; display:flex; gap:6px; background:var(--panel);
+           border:1px solid var(--line); border-radius:12px; padding:5px; }
+  #views button { padding:6px 12px; border:none; background:transparent; color:var(--muted); }
+  #views button.on { background:#24304a; color:var(--text); }
+  #banner { position:fixed; left:50%; top:16px; transform:translateX(-50%); padding:8px 16px; border-radius:10px;
+            font-weight:700; display:none; background:#3a1518; border:1px solid var(--red); color:#ffb3b3; }
+  #cam { position:fixed; right:16px; bottom:56px; width:380px; background:var(--panel); border:1px solid var(--line);
+         border-radius:12px; overflow:hidden; }
+  #cam .hd { display:flex; justify-content:space-between; align-items:center; padding:6px 10px; font-size:12px;
+             color:var(--muted); cursor:pointer; user-select:none; }
+  #cam img { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; background:#05070b; }
+  #cam .none { aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; color:var(--muted);
+               font-size:12.5px; text-align:center; padding:20px; background:#05070b; }
+  #cam.min img, #cam.min .none { display:none; }
+  #hint { position:fixed; right:16px; bottom:16px; color:var(--muted); font-size:12px; background:var(--panel);
+          border:1px solid var(--line); border-radius:10px; padding:7px 11px; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="labels"></div>
+<div id="banner">Connection to robot lost, retrying…</div>
+
+<div id="panel">
+  <div>
+    <h1>G1 · Autonomous Navigation</h1>
+    <div class="sub"><span class="live" id="liveDot"></span><span id="subline">connecting…</span></div>
+  </div>
+
+  <div class="rows">
+    <div class="k">Localization</div><div class="v"><span class="pill dim" id="sLoc">–</span></div>
+    <div class="k">Robot</div><div class="v"><span class="pill dim" id="sArm">–</span></div>
+    <div class="k">Navigation</div><div class="v"><span class="pill dim" id="sNav">–</span></div>
+    <div class="k">Safety guard</div><div class="v"><span class="pill dim" id="sGuard">–</span></div>
+  </div>
+
+  <div class="big">
+    <div class="stat"><b id="vSpeed">0.00</b><span>speed m/s</span></div>
+    <div class="stat"><b id="vDist">–</b><span>to goal m</span></div>
+    <div class="stat"><b id="vPeople">0</b><span>people seen</span></div>
+    <div class="stat"><b id="vPts">0</b><span>LiDAR points</span></div>
+  </div>
+
+  <button id="stop">STOP</button>
+  <div class="btnrow">
+    <button id="arm">Arm</button>
+    <button id="cancel">Cancel goal</button>
+  </div>
+
+  <div id="goalcard">
+    <div><b>New goal</b> <span class="dim" id="gxy"></span></div>
+    <div class="msg" id="gmsg"></div>
+    <div class="btnrow"><button id="go" style="background:#1d4d36;border-color:#2f7a55">Go there</button>
+      <button id="gclear">Clear</button></div>
+  </div>
+
+  <div class="sec">Layers</div>
+  <div class="layers" id="layers"></div>
+
+  <div class="sec">Events</div>
+  <div id="events"></div>
+</div>
+
+<div id="views">
+  <button data-v="follow" class="on">Follow</button>
+  <button data-v="top">Top</button>
+  <button data-v="free">Free</button>
+</div>
+<div id="cam"><div class="hd" id="camhd"><span>● Front camera</span><span id="camtog">hide</span></div>
+  <img id="camimg" alt="" style="display:none"><div class="none" id="camnone">Camera view off.<br>Start bringup with camera_view:=true</div></div>
+<div id="hint">Drag to rotate · right-drag to pan · scroll to zoom · click the floor to set a goal</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- math
+const M = {
+  persp(fovy, asp, n, f) { const t = 1 / Math.tan(fovy / 2), o = new Float32Array(16);
+    o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f); return o; },
+  look(e, c, u) {
+    let zx = e[0]-c[0], zy = e[1]-c[1], zz = e[2]-c[2]; let l = Math.hypot(zx,zy,zz); zx/=l; zy/=l; zz/=l;
+    let xx = u[1]*zz-u[2]*zy, xy = u[2]*zx-u[0]*zz, xz = u[0]*zy-u[1]*zx; l = Math.hypot(xx,xy,xz)||1; xx/=l; xy/=l; xz/=l;
+    const yx = zy*xz-zz*xy, yy = zz*xx-zx*xz, yz = zx*xy-zy*xx;
+    return new Float32Array([xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+      -(xx*e[0]+xy*e[1]+xz*e[2]), -(yx*e[0]+yy*e[1]+yz*e[2]), -(zx*e[0]+zy*e[1]+zz*e[2]), 1]); },
+  mul(a, b) { const o = new Float32Array(16);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k*4+j] * b[i*4+k]; o[i*4+j] = s; } return o; },
+  inv(m) { const a = m, o = new Float32Array(16);
+    const b00=a[0]*a[5]-a[1]*a[4], b01=a[0]*a[6]-a[2]*a[4], b02=a[0]*a[7]-a[3]*a[4], b03=a[1]*a[6]-a[2]*a[5],
+      b04=a[1]*a[7]-a[3]*a[5], b05=a[2]*a[7]-a[3]*a[6], b06=a[8]*a[13]-a[9]*a[12], b07=a[8]*a[14]-a[10]*a[12],
+      b08=a[8]*a[15]-a[11]*a[12], b09=a[9]*a[14]-a[10]*a[13], b10=a[9]*a[15]-a[11]*a[13], b11=a[10]*a[15]-a[11]*a[14];
+    let d = b00*b11-b01*b10+b02*b09+b03*b08-b04*b07+b05*b06; if (!d) return null; d = 1/d;
+    o[0]=(a[5]*b11-a[6]*b10+a[7]*b09)*d; o[1]=(a[2]*b10-a[1]*b11-a[3]*b09)*d; o[2]=(a[13]*b05-a[14]*b04+a[15]*b03)*d;
+    o[3]=(a[10]*b04-a[9]*b05-a[11]*b03)*d; o[4]=(a[6]*b08-a[4]*b11-a[7]*b07)*d; o[5]=(a[0]*b11-a[2]*b08+a[3]*b07)*d;
+    o[6]=(a[14]*b02-a[12]*b05-a[15]*b01)*d; o[7]=(a[8]*b05-a[10]*b02+a[11]*b01)*d; o[8]=(a[4]*b10-a[5]*b08+a[7]*b06)*d;
+    o[9]=(a[1]*b08-a[0]*b10-a[3]*b06)*d; o[10]=(a[12]*b04-a[13]*b02+a[15]*b00)*d; o[11]=(a[9]*b02-a[8]*b04-a[11]*b00)*d;
+    o[12]=(a[5]*b07-a[4]*b09-a[6]*b06)*d; o[13]=(a[0]*b09-a[1]*b07+a[2]*b06)*d; o[14]=(a[13]*b01-a[12]*b03-a[14]*b00)*d;
+    o[15]=(a[8]*b03-a[9]*b01+a[10]*b00)*d; return o; },
+  xf(m, x, y, z) { const w = m[3]*x+m[7]*y+m[11]*z+m[15];
+    return [(m[0]*x+m[4]*y+m[8]*z+m[12])/w, (m[1]*x+m[5]*y+m[9]*z+m[13])/w, (m[2]*x+m[6]*y+m[10]*z+m[14])/w, w]; }
+};
+const hex = h => [parseInt(h.slice(1,3),16)/255, parseInt(h.slice(3,5),16)/255, parseInt(h.slice(5,7),16)/255];
+
+// ---------------------------------------------------------------- gl
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl", { antialias: true, alpha: false });
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(sh);
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p); return p;
+}
+const PTS = prog(`attribute vec3 p; attribute vec3 c; uniform mat4 mvp; uniform float sz; uniform float px;
+  varying vec3 vc; void main(){ gl_Position = mvp*vec4(p,1.0); vc=c;
+  gl_PointSize = clamp(sz*px/gl_Position.w, 1.5, 14.0); }`,
+  `precision mediump float; varying vec3 vc; uniform float a;
+  void main(){ vec2 d=gl_PointCoord-0.5; if(dot(d,d)>0.25) discard; gl_FragColor=vec4(vc,a); }`);
+const LIN = prog(`attribute vec3 p; attribute vec3 c; uniform mat4 mvp; varying vec3 vc;
+  void main(){ gl_Position = mvp*vec4(p,1.0); vc=c; }`,
+  `precision mediump float; varying vec3 vc; uniform float a; void main(){ gl_FragColor=vec4(vc,a); }`);
+
+const MESH = prog(`attribute vec3 p; attribute vec3 n; attribute vec3 c; uniform mat4 mvp;
+  varying vec3 vn; varying vec3 vc; void main(){ gl_Position = mvp*vec4(p,1.0); vn=n; vc=c; }`,
+  `precision mediump float; varying vec3 vn; varying vec3 vc; uniform float a;
+  void main(){ vec3 nn = normalize(vn); float l = 0.58 + 0.32*max(dot(nn, normalize(vec3(0.35,0.25,0.9))), 0.0) + 0.18*max(dot(nn, normalize(vec3(-0.6,-0.5,0.3))), 0.0);
+  gl_FragColor = vec4(vc*l, a); }`);
+const robotMesh = { pb: gl.createBuffer(), nb: gl.createBuffer(), cb: gl.createBuffer(), n: 0 };
+function drawMesh(m, mvp) {
+  if (!m.n) return;
+  gl.useProgram(MESH);
+  for (const [name, buf] of [["p", m.pb], ["n", m.nb], ["c", m.cb]]) {
+    const loc = gl.getAttribLocation(MESH, name); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  }
+  gl.uniformMatrix4fv(gl.getUniformLocation(MESH, "mvp"), false, mvp);
+  gl.uniform1f(gl.getUniformLocation(MESH, "a"), 1.0);
+  gl.drawArrays(gl.TRIANGLES, 0, m.n);
+}
+// Generic humanoid the size of the G1 (1.32 m tall, 0.45 m wide). Body frame: x forward, y left, z up.
+// Each part: [centre x, y, z, size x, y, z, colour, swing group, pivot z]. Swing groups animate walking.
+const BODY = "#d6dae2", JOINT = "#2b303b", VISOR = "#5cc8ff";
+const PARTS = [
+  [0.03, 0.10, 0.025, 0.20, 0.09, 0.05, JOINT, "L", 0.72], [0.03, -0.10, 0.025, 0.20, 0.09, 0.05, JOINT, "R", 0.72],
+  [0, 0.10, 0.21, 0.08, 0.08, 0.32, BODY, "L", 0.72], [0, -0.10, 0.21, 0.08, 0.08, 0.32, BODY, "R", 0.72],
+  [0.01, 0.10, 0.385, 0.10, 0.10, 0.05, JOINT, "L", 0.72], [0.01, -0.10, 0.385, 0.10, 0.10, 0.05, JOINT, "R", 0.72],
+  [0, 0.10, 0.56, 0.11, 0.11, 0.30, BODY, "L", 0.72], [0, -0.10, 0.56, 0.11, 0.11, 0.30, BODY, "R", 0.72],
+  [0, 0, 0.74, 0.14, 0.27, 0.10, JOINT, "", 0], [0, 0, 0.96, 0.17, 0.30, 0.34, BODY, "", 0],
+  [0.086, 0, 0.98, 0.01, 0.16, 0.12, JOINT, "", 0],
+  [0, 0.19, 1.09, 0.10, 0.08, 0.08, JOINT, "", 0], [0, -0.19, 1.09, 0.10, 0.08, 0.08, JOINT, "", 0],
+  [0, 0.205, 0.95, 0.07, 0.07, 0.24, BODY, "R", 1.09], [0, -0.205, 0.95, 0.07, 0.07, 0.24, BODY, "L", 1.09],
+  [0.02, 0.205, 0.71, 0.065, 0.065, 0.24, BODY, "R", 1.09], [0.02, -0.205, 0.71, 0.065, 0.065, 0.24, BODY, "L", 1.09],
+  [0, 0, 1.15, 0.06, 0.06, 0.04, JOINT, "", 0], [0, 0, 1.245, 0.15, 0.14, 0.15, BODY, "", 0],
+  [0.073, 0, 1.25, 0.012, 0.11, 0.035, VISOR, "", 0],
+].map(q => { q[6] = hex(q[6]); return q; });
+const FACES = [[[1,0,0],[[1,-1,-1],[1,1,-1],[1,1,1],[1,-1,1]]], [[-1,0,0],[[-1,1,-1],[-1,-1,-1],[-1,-1,1],[-1,1,1]]],
+  [[0,1,0],[[1,1,-1],[-1,1,-1],[-1,1,1],[1,1,1]]], [[0,-1,0],[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]]],
+  [[0,0,1],[[1,-1,1],[1,1,1],[-1,1,1],[-1,-1,1]]], [[0,0,-1],[[1,1,-1],[1,-1,-1],[-1,-1,-1],[-1,1,-1]]]];
+let walkPhase = 0, lastT = performance.now();
+function buildRobot(x, y, yaw, speed) {
+  const now = performance.now(), dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+  const moving = Math.min(1, speed / 0.15); walkPhase += dt * 2 * Math.PI * 1.6 * (moving > 0.2 ? 1 : 0);
+  const swing = { L: Math.sin(walkPhase) * 0.35 * moving, R: -Math.sin(walkPhase) * 0.35 * moving };
+  const c = Math.cos(yaw), s = Math.sin(yaw), P = [], N = [], C = [];
+  for (const [px, py, pz, sx, sy, sz, col, grp, pivot] of PARTS) {
+    const a = grp ? swing[grp] : 0, ca = Math.cos(a), sa = Math.sin(a);
+    const tf = (lx, ly, lz) => {             // swing (pitch about the hip/shoulder), then yaw + position
+      if (a) { const dz = lz - pivot; const nx = lx * ca + dz * sa, nz = -lx * sa + dz * ca; lx = nx; lz = nz + pivot; }
+      return [x + lx * c - ly * s, y + lx * s + ly * c, lz];
+    };
+    const tn = (nx, ny, nz) => { if (a) { const t = nx * ca + nz * sa; nz = -nx * sa + nz * ca; nx = t; }
+      return [nx * c - ny * s, nx * s + ny * c, nz]; };
+    for (const [nrm, quad] of FACES) {
+      const v = quad.map(([u, w, h]) => tf(px + u * sx / 2, py + w * sy / 2, pz + h * sz / 2)), nn = tn(...nrm);
+      for (const i of [0, 1, 2, 0, 2, 3]) { P.push(...v[i]); N.push(...nn); C.push(...col); }
+    }
+  }
+  for (const [buf, arr] of [[robotMesh.pb, P], [robotMesh.nb, N], [robotMesh.cb, C]]) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.DYNAMIC_DRAW); }
+  robotMesh.n = P.length / 3;
+}
+
+function layer() { return { pb: gl.createBuffer(), cb: gl.createBuffer(), n: 0 }; }
+function fill(L, pos, col) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, L.pb); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, L.cb); gl.bufferData(gl.ARRAY_BUFFER, col, gl.DYNAMIC_DRAW);
+  L.n = pos.length / 3;
+}
+function draw(L, P, mode, mvp, extra) {
+  if (!L.n) return;
+  gl.useProgram(P);
+  const lp = gl.getAttribLocation(P, "p"), lc = gl.getAttribLocation(P, "c");
+  gl.bindBuffer(gl.ARRAY_BUFFER, L.pb); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, L.cb); gl.enableVertexAttribArray(lc); gl.vertexAttribPointer(lc, 3, gl.FLOAT, false, 0, 0);
+  gl.uniformMatrix4fv(gl.getUniformLocation(P, "mvp"), false, mvp);
+  for (const k in extra) gl.uniform1f(gl.getUniformLocation(P, k), extra[k]);
+  gl.drawArrays(mode, 0, L.n);
+}
+// colour ramps
+function heightColor(z, lo, hi, stops) {
+  let t = Math.min(1, Math.max(0, (z - lo) / (hi - lo))) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(t)); t -= i;
+  return [0,1,2].map(k => stops[i][k] + (stops[i+1][k] - stops[i][k]) * t);
+}
+// height colours (low -> high): green, yellow, orange, red. The saved map is drawn dimmer.
+const MAP_RAMP = ["#1f9d55", "#c9b30f", "#d9771e", "#c43b3b"].map(hex);
+const LIDAR_RAMP = ["#3dff8a", "#fff23d", "#ff9f2e", "#ff4545"].map(hex);
+
+const L = { map: layer(), grid: layer(), floor: layer(), lidar: layer(), depth: layer(), lines: layer(), pending: layer() };
+const show = { map: true, lidar: true, depth: true, trail: true, path: true, people: true };
+const LAYER_INFO = [["map", "3D map", "linear-gradient(90deg,#1f9d55,#c9b30f,#c43b3b)"], ["lidar", "Live LiDAR", "linear-gradient(90deg,#3dff8a,#fff23d,#ff4545)"], ["depth", "Camera obstacles", "#ff3df2"],
+                    ["trail", "Trail", "#ffb454"], ["path", "Planned path", "#5fe0a0"], ["people", "People", "#ff9f43"]];
+
+// ---------------------------------------------------------------- data
+let S = null, grid = null, mapLoaded = false, gridLoaded = false, pending = null, lastOk = 0;
+const cam = { tx: 0, ty: 0, tz: 0.6, yaw: Math.PI, pitch: 0.75, dist: 9, mode: "follow", init: false };
+
+async function loadMap() {
+  try {
+    const b = await (await fetch("/api/map")).arrayBuffer();
+    const n = new Uint32Array(b, 0, 1)[0];
+    if (n > 0) {
+      const p = new Float32Array(b, 4, n * 3), c = new Float32Array(n * 3);
+      const floorCol = hex("#161d2c");   // keep the floor quiet so walls and objects stand out
+      for (let i = 0; i < n; i++) c.set(p[i*3+2] < 0.08 ? floorCol : heightColor(p[i*3+2], 0.08, 2.2, MAP_RAMP), i * 3);
+      fill(L.map, p, c); mapLoaded = true;
+    }
+  } catch (e) {}
+  if (!mapLoaded) setTimeout(loadMap, 3000);
+}
+async function loadGrid() {
+  try {
+    const b = await (await fetch("/api/grid")).arrayBuffer();
+    const n = new Uint32Array(b, 0, 1)[0], res = new Float32Array(b, 4, 1)[0];
+    if (n > 0) {
+      const xy = new Float32Array(b, 8, n * 2); grid = { xy, res, n };
+      const p = new Float32Array(n * 3), c = new Float32Array(n * 3), col = hex("#4a5470");
+      for (let i = 0; i < n; i++) { p[i*3] = xy[i*2]; p[i*3+1] = xy[i*2+1]; p[i*3+2] = 0.01; c.set(col, i*3); }
+      fill(L.grid, p, c); gridLoaded = true;
+    }
+  } catch (e) {}
+  if (!gridLoaded) setTimeout(loadGrid, 3000);
+}
+async function pollState() {
+  try {
+    S = await (await fetch("/api/state")).json(); lastOk = Date.now(); updatePanel();
+  } catch (e) {}
+  setTimeout(pollState, 200);
+}
+async function pollCloud() {
+  if (!document.hidden) try {
+    const b = await (await fetch("/api/cloud")).arrayBuffer();
+    const [nl, nd] = new Uint32Array(b, 0, 2);
+    const pl = new Float32Array(b, 8, nl * 3), pd = new Float32Array(b, 8 + nl * 12, nd * 3);
+    const cl = new Float32Array(nl * 3);
+    for (let i = 0; i < nl; i++) cl.set(heightColor(pl[i*3+2], 0, 1.8, LIDAR_RAMP), i * 3);
+    fill(L.lidar, pl, cl);
+    const cd = new Float32Array(nd * 3), red = hex("#ff3df2");   // magenta: not confused with the red height colour
+    for (let i = 0; i < nd; i++) cd.set(red, i * 3);
+    fill(L.depth, pd, cd);
+  } catch (e) {}
+  setTimeout(pollCloud, 250);
+}
+
+// ---------------------------------------------------------------- panel
+const $ = id => document.getElementById(id);
+function pill(el, text, cls) { el.textContent = text; el.className = "pill " + cls; }
+function updatePanel() {
+  const p = S.pose;
+  if (!p) pill($("sLoc"), "NO POSE", "bad");
+  else if (p.age < 0.6) pill($("sLoc"), "LOCKED", "ok");
+  else pill($("sLoc"), "STALE " + p.age.toFixed(1) + " s", "warn");
+  if (S.armed === true) pill($("sArm"), "ARMED", "ok");
+  else if (S.armed === false) pill($("sArm"), "DISARMED", "warn");
+  else pill($("sArm"), "UNKNOWN", "dim");
+  const nv = S.nav.state, navCls = { active: "info", accepted: "info", succeeded: "ok", aborted: "bad",
+    cancelled: "warn", cancelling: "warn", idle: "dim" }[nv] || "dim";
+  pill($("sNav"), nv === "succeeded" ? "GOAL REACHED" : nv.toUpperCase(), navCls);
+  const g = S.guard, gCls = { clear: "ok", slowing: "warn", stop: "bad", idle: "dim" }[g.state] || "dim";
+  pill($("sGuard"), g.state === "slowing" ? "SLOWING " + Math.round(g.scale * 100) + "%" : g.state.toUpperCase(), gCls);
+  $("vSpeed").textContent = (S.speed < 0.05 ? 0 : S.speed).toFixed(2);
+  $("vDist").textContent = S.goal_dist == null || !["active", "accepted"].includes(nv) ? "–" : S.goal_dist.toFixed(1);
+  $("vPeople").textContent = S.people.filter(q => q.kind === "person").length;
+  $("vPts").textContent = S.lidar_n;
+  $("subline").textContent = "live · camera " + (S.depth_on ? "on" : "off") + (S.map.points ? " · 3D map " +
+    (S.map.points / 1000).toFixed(0) + "k pts" : "");
+  $("arm").disabled = !S.control || S.armed === true;
+  $("cancel").disabled = !S.control || !["active", "accepted"].includes(nv);
+  const ev = S.events.slice().reverse().slice(0, 7).map(e => {
+    const d = new Date(e[0] * 1000); const t = d.toTimeString().slice(0, 8);
+    return `<div><span>${t}</span>${e[1].replace(/</g, "&lt;")}</div>`; });
+  $("events").innerHTML = ev.join("");
+  if (p && !cam.init) { cam.init = true; cam.tx = p.x; cam.ty = p.y; cam.yaw = p.yaw + Math.PI; }
+}
+setInterval(() => {
+  const ok = Date.now() - lastOk < 2000;
+  $("banner").style.display = ok || !lastOk ? "none" : "block";
+  $("liveDot").className = "live" + (ok ? "" : " off");
+}, 500);
+
+async function post(name, body) {
+  try {
+    const r = await fetch("/api/" + name, { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify(body || {}) });
+    return r.ok;
+  } catch (e) { return false; }
+}
+$("stop").onclick = () => post("stop");
+$("cancel").onclick = () => post("cancel");
+$("arm").onclick = () => { if (confirm("Arm the robot? It will walk when a goal is active. Keep the remote ready.")) post("arm"); };
+$("gclear").onclick = () => { pending = null; $("goalcard").style.display = "none"; };
+$("go").onclick = async () => {
+  if (!pending) return;
+  if (S && S.armed === false && !confirm("The robot is DISARMED, so it will not walk. Send the goal anyway?")) return;
+  if (await post("goal", { x: pending[0], y: pending[1] })) { pending = null; $("goalcard").style.display = "none"; }
+};
+for (const [k, name, col] of LAYER_INFO) {
+  const lab = document.createElement("label");
+  lab.innerHTML = `<input type="checkbox" checked><span class="dot" style="background:${col}"></span>${name}`;
+  lab.querySelector("input").onchange = e => { show[k] = e.target.checked; lab.classList.toggle("off", !show[k]); };
+  $("layers").appendChild(lab);
+}
+document.querySelectorAll("#views button").forEach(b => b.onclick = () => setView(b.dataset.v));
+function setView(v) {
+  cam.mode = v;
+  document.querySelectorAll("#views button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  if (v === "top") { cam.pitch = 1.53; cam.dist = Math.max(cam.dist, 14); }
+  if (v === "follow" && cam.pitch > 1.3) { cam.pitch = 0.75; cam.dist = 9; }
+}
+
+// ---------------------------------------------------------------- goal picking
+function clearance(x, y) {
+  if (!grid) return null; let best = 1e9; const xy = grid.xy;
+  for (let i = 0; i < grid.n; i++) { const dx = xy[i*2] - x, dy = xy[i*2+1] - y;
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) best = Math.min(best, dx*dx + dy*dy); }
+  return best === 1e9 ? 2 : Math.sqrt(best) - grid.res / 2;
+}
+function pickGoal(x, y) {
+  pending = [x, y]; $("goalcard").style.display = "flex";
+  $("gxy").textContent = `x ${x.toFixed(2)}  y ${y.toFixed(2)}`;
+  const c = clearance(x, y), m = $("gmsg"); let go = true;
+  if (c === null) { m.textContent = "No 2D map loaded: clearance unknown."; m.className = "msg warn"; }
+  else if (c < 0.35) { m.textContent = `Only ${Math.max(0, c).toFixed(2)} m from a wall/obstacle: the robot cannot stand there.`; m.className = "msg bad"; go = false; }
+  else if (c < 0.7) { m.textContent = `${c.toFixed(2)} m from the nearest obstacle: OK if it is to the side.`; m.className = "msg warn"; }
+  else { m.textContent = `Open floor, ${c >= 2 ? "over 2" : c.toFixed(2)} m from obstacles.`; m.className = "msg ok"; }
+  $("go").disabled = !go || !(S && S.control);
+}
+let lastVP = null;
+function floorHit(cx, cy) {
+  if (!lastVP) return null; const inv = M.inv(lastVP); if (!inv) return null;
+  const r = canvas.getBoundingClientRect(), nx = (cx - r.left) / r.width * 2 - 1, ny = 1 - (cy - r.top) / r.height * 2;
+  const a = M.xf(inv, nx, ny, -1), b = M.xf(inv, nx, ny, 1);
+  const dz = b[2] - a[2]; if (Math.abs(dz) < 1e-6) return null;
+  const t = -a[2] / dz; if (t < 0) return null;
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+
+// ---------------------------------------------------------------- mouse
+let drag = null;
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("mousedown", e => { drag = { x: e.clientX, y: e.clientY, b: e.button, sx: e.clientX, sy: e.clientY, shift: e.shiftKey }; });
+window.addEventListener("mouseup", e => {
+  if (drag && drag.b === 0 && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 5) {
+    const h = floorHit(e.clientX, e.clientY); if (h) pickGoal(h[0], h[1]);
+  }
+  drag = null;
+});
+window.addEventListener("mousemove", e => {
+  if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.b === 2 || drag.shift) {
+    if (cam.mode === "follow") setView("free");
+    const s = cam.dist * 0.0018, c = Math.cos(cam.yaw), sn = Math.sin(cam.yaw);
+    cam.tx += (-dx * sn - dy * c) * s * -1; cam.ty += (dx * c - dy * sn) * s * -1;
+  } else {
+    cam.yaw -= dx * 0.006;
+    if (cam.mode !== "top") cam.pitch = Math.min(1.53, Math.max(0.08, cam.pitch + dy * 0.005));
+  }
+});
+canvas.addEventListener("wheel", e => { e.preventDefault(); cam.dist = Math.min(80, Math.max(1.5, cam.dist * Math.exp(e.deltaY * 0.001))); }, { passive: false });
+let touch = null;
+canvas.addEventListener("touchstart", e => { if (e.touches.length === 1) touch = { x: e.touches[0].clientX, y: e.touches[0].clientY }; });
+canvas.addEventListener("touchmove", e => { if (!touch || e.touches.length !== 1) return; e.preventDefault();
+  const t = e.touches[0]; cam.yaw -= (t.clientX - touch.x) * 0.006;
+  cam.pitch = Math.min(1.53, Math.max(0.08, cam.pitch + (t.clientY - touch.y) * 0.005)); touch = { x: t.clientX, y: t.clientY }; }, { passive: false });
+
+// ---------------------------------------------------------------- scene lines
+function sceneLines() {
+  const P = [], C = [];
+  const seg = (a, b, col) => { P.push(a[0], a[1], a[2], b[0], b[1], b[2]); C.push(...col, ...col); };
+  const ring = (x, y, z, r, col, n) => { n = n || 40; for (let i = 0; i < n; i++) { const a = i / n * 6.2832, b = (i + 1) / n * 6.2832;
+    seg([x + r * Math.cos(a), y + r * Math.sin(a), z], [x + r * Math.cos(b), y + r * Math.sin(b), z], col); } };
+  const box = (x, y, yaw, w, d, h, col) => { const c = Math.cos(yaw), s = Math.sin(yaw);
+    const k = [[d/2, w/2], [d/2, -w/2], [-d/2, -w/2], [-d/2, w/2]].map(([a, b]) => [x + a*c - b*s, y + a*s + b*c]);
+    for (let i = 0; i < 4; i++) { const p = k[i], q = k[(i + 1) % 4];
+      seg([p[0], p[1], 0], [q[0], q[1], 0], col); seg([p[0], p[1], h], [q[0], q[1], h], col); seg([p[0], p[1], 0], [p[0], p[1], h], col); } };
+  // floor grid around the view target
+  const gc = hex("#161d2b"), gx = Math.round(cam.tx), gy = Math.round(cam.ty), R = 20;
+  for (let i = -R; i <= R; i++) { seg([gx + i, gy - R, 0], [gx + i, gy + R, 0], gc); seg([gx - R, gy + i, 0], [gx + R, gy + i, 0], gc); }
+  if (!S) return [P, C];
+  if (show.trail && S.trail.length > 1) { const col = hex("#ffb454");
+    for (let i = 1; i < S.trail.length; i++) seg([...S.trail[i-1], 0.03], [...S.trail[i], 0.03], col); }
+  const active = ["active", "accepted"].includes(S.nav.state);
+  if (show.path && S.plan.length > 1) { const col = hex("#5fe0a0");
+    for (let i = 1; i < S.plan.length; i++) seg([...S.plan[i-1], 0.06], [...S.plan[i], 0.06], col); }
+  if (S.goal && (active || S.nav.state === "succeeded")) { const col = hex("#5fe0a0"), [x, y] = S.goal;
+    seg([x, y, 0], [x, y, 1.2], col); ring(x, y, 0.02, 0.5, col); ring(x, y, 1.2, 0.08, col, 12); }
+  if (pending) { const col = [1, 1, 1], [x, y] = pending; seg([x, y, 0], [x, y, 1.0], col); ring(x, y, 0.02, 0.35, col); }
+  if (show.people) for (const q of S.people) {
+    const person = q.kind === "person", col = hex(person ? "#ff9f43" : "#8f9bbd");
+    const w = Math.max(0.45, Math.min(0.9, q.size + 0.1)), h = person ? Math.max(1.7, q.top) : Math.max(0.5, q.top);
+    box(q.x, q.y, 0, w, w, h, col);
+    const sp = Math.hypot(q.vx, q.vy); if (person && sp > 0.15) seg([q.x, q.y, 0.05], [q.x + q.vx * 1.5, q.y + q.vy * 1.5, 0.05], col);
+  }
+  if (S.pose) { const { x, y, yaw } = S.pose, col = hex("#8fd3ff"), c = Math.cos(yaw), s = Math.sin(yaw);
+    ring(x, y, 0.02, 0.30, col, 32);
+    seg([x, y, 0.03], [x + 0.6 * c, y + 0.6 * s, 0.03], col);
+    seg([x + 0.6 * c, y + 0.6 * s, 0.03], [x + 0.45 * c - 0.08 * s, y + 0.45 * s + 0.08 * c, 0.03], col);
+    seg([x + 0.6 * c, y + 0.6 * s, 0.03], [x + 0.45 * c + 0.08 * s, y + 0.45 * s - 0.08 * c, 0.03], col); }
+  return [P, C];
+}
+
+// ---------------------------------------------------------------- labels
+const labelsEl = $("labels");
+function labels(vp) {
+  const r = canvas.getBoundingClientRect(), out = [];
+  const put = (x, y, z, text, cls) => { const p = M.xf(vp, x, y, z); if (p[3] <= 0 || Math.abs(p[0]) > 1.1 || Math.abs(p[1]) > 1.1) return;
+    out.push(`<div class="tag ${cls}" style="left:${(p[0] + 1) / 2 * r.width}px;top:${(1 - p[1]) / 2 * r.height - 4}px">${text}</div>`); };
+  if (S) {
+    if (show.people) for (const q of S.people) {
+      const d = S.pose ? Math.hypot(q.x - S.pose.x, q.y - S.pose.y) : 0, sp = Math.hypot(q.vx, q.vy);
+      if (q.kind === "person") put(q.x, q.y, Math.max(1.7, q.top) + 0.1, `Person ${q.id} · ${d.toFixed(1)} m${sp > 0.15 ? " · " + sp.toFixed(1) + " m/s" : ""}`, "person");
+      else put(q.x, q.y, Math.max(0.5, q.top) + 0.1, `Object · ${d.toFixed(1)} m`, "object");
+    }
+    if (S.goal && ["active", "accepted"].includes(S.nav.state)) put(S.goal[0], S.goal[1], 1.3, "Goal" + (S.goal_dist != null ? " · " + S.goal_dist.toFixed(1) + " m" : ""), "goal");
+  }
+  if (pending) put(pending[0], pending[1], 1.1, "New goal?", "pending");
+  labelsEl.innerHTML = out.join("");
+}
+
+// ---------------------------------------------------------------- render loop
+function frame() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1), w = canvas.clientWidth * dpr, h = canvas.clientHeight * dpr;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h); gl.clearColor(0.043, 0.059, 0.09, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (S && S.pose && cam.mode !== "free") { cam.tx += (S.pose.x - cam.tx) * 0.12; cam.ty += (S.pose.y - cam.ty) * 0.12; }
+  const cp = Math.cos(cam.pitch), eye = [cam.tx + cam.dist * cp * Math.cos(cam.yaw), cam.ty + cam.dist * cp * Math.sin(cam.yaw), cam.tz + cam.dist * Math.sin(cam.pitch)];
+  const up = cam.pitch > 1.5 ? [Math.cos(cam.yaw + Math.PI), Math.sin(cam.yaw + Math.PI), 0] : [0, 0, 1];
+  const vp = M.mul(M.persp(0.9, w / h, 0.1, 300), M.look(eye, [cam.tx, cam.ty, cam.tz], up)); lastVP = vp;
+  const px = h / (2 * Math.tan(0.45));
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  const [P, C] = sceneLines(); fill(L.lines, new Float32Array(P), new Float32Array(C));
+  draw(L.lines, LIN, gl.LINES, vp, { a: 1.0 });
+  if (S && S.pose) { buildRobot(S.pose.x, S.pose.y, S.pose.yaw, S.speed); drawMesh(robotMesh, vp); }
+  draw(L.grid, PTS, gl.POINTS, vp, { sz: grid ? grid.res * 1.2 : 0.06, px, a: 0.9 });
+  if (show.map) draw(L.map, PTS, gl.POINTS, vp, { sz: 0.05, px, a: 0.42 });
+  if (show.lidar) draw(L.lidar, PTS, gl.POINTS, vp, { sz: 0.06, px, a: 1.0 });
+  if (show.depth) draw(L.depth, PTS, gl.POINTS, vp, { sz: 0.05, px, a: 0.95 });
+  labels(vp);
+  requestAnimationFrame(frame);
+}
+// ---------------------------------------------------------------- camera view
+let camUrl = null;
+$("camhd").onclick = () => { const c = $("cam"); c.classList.toggle("min"); $("camtog").textContent = c.classList.contains("min") ? "show" : "hide"; };
+async function pollCamera() {
+  let ok = false;
+  if (!document.hidden && !$("cam").classList.contains("min") && S && S.camera_on) try {
+    const r = await fetch("/api/camera.jpg");
+    if (r.ok) { const u = URL.createObjectURL(await r.blob()); $("camimg").src = u;
+      if (camUrl) URL.revokeObjectURL(camUrl); camUrl = u; ok = true; }
+  } catch (e) {}
+  $("camimg").style.display = ok || (S && S.camera_on) ? "block" : "none";
+  $("camnone").style.display = (S && S.camera_on) ? "none" : "flex";
+  setTimeout(pollCamera, ok ? 100 : 500);
+}
+loadMap(); loadGrid(); pollState(); pollCloud(); pollCamera(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

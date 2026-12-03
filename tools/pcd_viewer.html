@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCD Viewer</title>
+<style>
+  :root {
+    --bg: #0e1014; --panel: rgba(24, 27, 34, 0.88); --line: rgba(255,255,255,0.10);
+    --text: #e6e8ec; --muted: #9aa1ad; --accent: #4cc2ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 268px; max-height: calc(100% - 24px);
+    overflow: auto; padding: 14px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; backdrop-filter: blur(8px); }
+  h1 { font-size: 14px; margin: 0 0 10px; font-weight: 600; letter-spacing: .02em; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 9px 0; }
+  .row label { color: var(--muted); }
+  select, button, input[type=range] { font: inherit; color: var(--text); }
+  select, button { background: rgba(255,255,255,0.07); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 9px; cursor: pointer; }
+  select:hover, button:hover { border-color: rgba(255,255,255,0.28); }
+  button.primary { background: var(--accent); color: #04202e; border-color: transparent; font-weight: 600; width: 100%; padding: 8px; }
+  .btns { display: flex; gap: 6px; margin-top: 4px; }
+  .btns button { flex: 1; padding: 5px 0; }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  dl { margin: 12px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; }
+  dt { color: var(--muted); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 12px; }
+  #msg { margin-top: 10px; color: #ffb4a8; font-size: 12px; white-space: pre-wrap; }
+  #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(14,16,20,0.75); border: 2px dashed var(--accent); font-size: 20px; z-index: 5; }
+  #drop.on { display: flex; }
+  #empty { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    pointer-events: none; color: var(--muted); font-size: 15px; }
+  #empty.hide { display: none; }
+  @media (max-width: 560px) { #panel { width: calc(100% - 24px); } }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="empty">Drop a .pcd file here (ascii or binary)</div>
+<div id="drop">Drop .pcd to load</div>
+
+<div id="panel">
+  <h1>PCD Viewer</h1>
+  <button class="primary" id="openBtn">Open .pcd file…</button>
+  <input type="file" id="file" accept=".pcd" hidden>
+
+  <div class="row"><label for="color">Color by</label>
+    <select id="color"><option value="0">Height (z)</option><option value="1">Intensity</option><option value="2">White</option></select></div>
+  <div class="row"><label for="size">Point size</label><input type="range" id="size" min="1" max="8" step="0.5" value="2"></div>
+  <div class="row"><label for="cap">Max points</label>
+    <select id="cap"><option value="250000">250 k</option><option value="500000">500 k</option><option value="1000000">1 M</option><option value="2000000" selected>2 M</option><option value="5000000">5 M</option><option value="0">all</option></select></div>
+  <div class="row"><label for="clip" id="clipLbl">Clip above z</label><input type="range" id="clip" min="0" max="1000" value="1000"></div>
+  <div class="row"><label><input type="checkbox" id="grid" checked> Grid (z = 0)</label>
+    <label><input type="checkbox" id="axes" checked> Axes</label></div>
+  <div class="btns"><button data-view="iso">Iso</button><button data-view="top">Top</button><button data-view="side">Side</button><button data-view="front">Front</button></div>
+
+  <dl>
+    <dt>File</dt><dd id="sFile">–</dd>
+    <dt>Points</dt><dd id="sPts">–</dd>
+    <dt>Extent</dt><dd id="sExt">–</dd>
+    <dt>z range</dt><dd id="sZ">–</dd>
+  </dl>
+  <div id="msg"></div>
+  <div class="hint">Drag: orbit · Right-drag / Shift-drag: pan · Wheel: zoom<br>Axes: <span style="color:#ff6b6b">x</span> <span style="color:#6bff8a">y</span> <span style="color:#6bb5ff">z</span> (origin = sensor start). Keys: R reset, T top.</div>
+</div>
+
+<script id="pcd-parser">
+// ---- PCD parsing (pure functions; also unit-tested under node) -------------------------
+function parsePCD(buf) {
+  const bytes = new Uint8Array(buf);
+  const dec = new TextDecoder();
+  const header = {};
+  let pos = 0, dataStart = -1;
+  while (pos < bytes.length && pos < 65536) {
+    let e = pos;
+    while (e < bytes.length && bytes[e] !== 10) e++;
+    const line = dec.decode(bytes.subarray(pos, e)).trim();
+    pos = e + 1;
+    if (!line || line[0] === '#') continue;
+    const sp = line.indexOf(' ');
+    const key = (sp < 0 ? line : line.slice(0, sp)).toUpperCase();
+    header[key] = sp < 0 ? '' : line.slice(sp + 1).trim();
+    if (key === 'DATA') { dataStart = pos; break; }
+  }
+  if (dataStart < 0 || !header.FIELDS) throw new Error('Not a PCD file (header not found).');
+
+  const names = header.FIELDS.split(/\s+/);
+  const sizes = header.SIZE.split(/\s+/).map(Number);
+  const types = header.TYPE.split(/\s+/);
+  const counts = header.COUNT ? header.COUNT.split(/\s+/).map(Number) : names.map(() => 1);
+  let n = header.POINTS ? parseInt(header.POINTS, 10)
+                        : parseInt(header.WIDTH, 10) * parseInt(header.HEIGHT || '1', 10);
+  const mode = (header.DATA || '').toLowerCase();
+
+  const cols = [];            // one entry per scalar column
+  let off = 0;
+  names.forEach((nm, i) => {
+    for (let c = 0; c < counts[i]; c++) {
+      cols.push({ name: counts[i] === 1 ? nm : nm + '_' + c, size: sizes[i], type: types[i], off, idx: cols.length });
+      off += sizes[i];
+    }
+  });
+  const step = off;
+  const find = (nm) => cols.find((c) => c.name === nm);
+  const cx = find('x'), cy = find('y'), cz = find('z'), ci = find('intensity');
+  if (!cx || !cy || !cz) throw new Error('PCD has no x/y/z fields.');
+
+  const xyz = new Float32Array(n * 3);
+  const inten = ci ? new Float32Array(n) : null;
+  let m = 0;
+
+  if (mode === 'ascii') {
+    const text = dec.decode(bytes.subarray(dataStart));
+    let p = 0;
+    for (let k = 0; k < n && p < text.length; k++) {
+      let e = text.indexOf('\n', p);
+      if (e < 0) e = text.length;
+      const line = text.slice(p, e).trim();
+      p = e + 1;
+      if (!line) { k--; continue; }
+      const parts = line.split(/\s+/);
+      const x = +parts[cx.idx], y = +parts[cy.idx], z = +parts[cz.idx];
+      if (!(isFinite(x) && isFinite(y) && isFinite(z))) continue;
+      xyz[3 * m] = x; xyz[3 * m + 1] = y; xyz[3 * m + 2] = z;
+      if (ci) inten[m] = +parts[ci.idx];
+      m++;
+    }
+  } else if (mode === 'binary') {
+    const avail = Math.floor((bytes.length - dataStart) / step);
+    if (avail < n) n = avail;
+    const dv = new DataView(buf, dataStart);
+    const reader = (c) => {
+      const k = c.type + c.size;
+      switch (k) {
+        case 'F4': return (o) => dv.getFloat32(o, true);
+        case 'F8': return (o) => dv.getFloat64(o, true);
+        case 'U1': return (o) => dv.getUint8(o);
+        case 'U2': return (o) => dv.getUint16(o, true);
+        case 'U4': return (o) => dv.getUint32(o, true);
+        case 'I1': return (o) => dv.getInt8(o);
+        case 'I2': return (o) => dv.getInt16(o, true);
+        case 'I4': return (o) => dv.getInt32(o, true);
+        default: throw new Error('Unsupported field type ' + k);
+      }
+    };
+    const rx = reader(cx), ry = reader(cy), rz = reader(cz), ri = ci ? reader(ci) : null;
+    for (let k = 0; k < n; k++) {
+      const b = k * step;
+      const x = rx(b + cx.off), y = ry(b + cy.off), z = rz(b + cz.off);
+      if (!(isFinite(x) && isFinite(y) && isFinite(z))) continue;
+      xyz[3 * m] = x; xyz[3 * m + 1] = y; xyz[3 * m + 2] = z;
+      if (ri) inten[m] = ri(b + ci.off);
+      m++;
+    }
+  } else if (mode === 'binary_compressed') {
+    throw new Error('DATA binary_compressed is not supported.\nConvert it first:\n  pcl_convert_pcd_ascii_binary in.pcd out.pcd 1');
+  } else {
+    throw new Error('Unknown DATA mode: ' + header.DATA);
+  }
+  return { n: m, xyz: xyz.subarray(0, 3 * m), intensity: inten ? inten.subarray(0, m) : null, fields: names };
+}
+</script>
+
+<script id="app">
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('gl');
+  const gl = canvas.getContext('webgl', { antialias: false, alpha: false });
+  if (!gl) { $('msg').textContent = 'WebGL is not available in this browser.'; return; }
+
+  // ---- shaders -----------------------------------------------------------------------
+  function compile(type, src) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+  const ptProg = program(`
+    attribute vec3 aPos; attribute float aH; attribute float aI;
+    uniform mat4 uMVP; uniform float uSize; uniform int uMode; uniform vec3 uFlat; uniform float uClipZ;
+    varying vec3 vColor;
+    vec3 turbo(float x) {
+      x = clamp(x, 0.0, 1.0);
+      vec4 v4 = vec4(1.0, x, x * x, x * x * x);
+      vec2 v2 = v4.zw * v4.z;
+      return clamp(vec3(
+        dot(v4, vec4(0.13572138, 4.61539260, -42.66032258, 132.13108234)) + dot(v2, vec2(-152.94239396, 59.28637943)),
+        dot(v4, vec4(0.09140261, 2.19418839, 4.84296658, -14.18503333)) + dot(v2, vec2(4.27729857, 2.82956604)),
+        dot(v4, vec4(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2(-89.90310912, 27.34824973))
+      ), 0.0, 1.0);
+    }
+    void main() {
+      if (aPos.z > uClipZ) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vColor = vec3(0.0); return; }
+      gl_Position = uMVP * vec4(aPos, 1.0);
+      gl_PointSize = uSize;
+      if (uMode == 0) vColor = turbo(aH);
+      else if (uMode == 1) vColor = turbo(aI);
+      else vColor = uFlat;
+    }`, `
+    precision mediump float; varying vec3 vColor;
+    void main() {
+      vec2 c = gl_PointCoord - 0.5;
+      if (dot(c, c) > 0.25) discard;
+      gl_FragColor = vec4(vColor, 1.0);
+    }`);
+  const lnProg = program(`
+    attribute vec3 aPos; uniform mat4 uMVP;
+    void main() { gl_Position = uMVP * vec4(aPos, 1.0); }`, `
+    precision mediump float; uniform vec4 uColor;
+    void main() { gl_FragColor = uColor; }`);
+  const loc = {
+    aPos: gl.getAttribLocation(ptProg, 'aPos'), aH: gl.getAttribLocation(ptProg, 'aH'), aI: gl.getAttribLocation(ptProg, 'aI'),
+    uMVP: gl.getUniformLocation(ptProg, 'uMVP'), uSize: gl.getUniformLocation(ptProg, 'uSize'),
+    uMode: gl.getUniformLocation(ptProg, 'uMode'), uFlat: gl.getUniformLocation(ptProg, 'uFlat'),
+    uClip: gl.getUniformLocation(ptProg, 'uClipZ'),
+    lPos: gl.getAttribLocation(lnProg, 'aPos'), lMVP: gl.getUniformLocation(lnProg, 'uMVP'),
+    lColor: gl.getUniformLocation(lnProg, 'uColor'),
+  };
+
+  // ---- mat4 (column-major) -----------------------------------------------------------
+  const m4 = {
+    persp(fovy, asp, n, f) {
+      const t = 1 / Math.tan(fovy / 2), o = new Float32Array(16);
+      o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f); return o;
+    },
+    look(e, c, u) {
+      let zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2];
+      let l = Math.hypot(zx, zy, zz); zx /= l; zy /= l; zz /= l;
+      let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx;
+      l = Math.hypot(xx, xy, xz); xx /= l; xy /= l; xz /= l;
+      const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+      const o = new Float32Array(16);
+      o[0] = xx; o[1] = yx; o[2] = zx; o[4] = xy; o[5] = yy; o[6] = zy; o[8] = xz; o[9] = yz; o[10] = zz;
+      o[12] = -(xx * e[0] + xy * e[1] + xz * e[2]);
+      o[13] = -(yx * e[0] + yy * e[1] + yz * e[2]);
+      o[14] = -(zx * e[0] + zy * e[1] + zz * e[2]);
+      o[15] = 1; return o;
+    },
+    mul(a, b) {
+      const o = new Float32Array(16);
+      for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+        let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s;
+      } return o;
+    },
+  };
+
+  // ---- scene state -------------------------------------------------------------------
+  const cam = { yaw: -2.3, pitch: 0.6, dist: 10, target: [0, 0, 0] };
+  const S = { cloud: null, bounds: null, ext: 10, bufs: null, nDraw: 0, gridBuf: null, gridN: 0, axesBuf: null, name: '' };
+  let dirty = true;
+  const need = () => { dirty = true; };
+
+  function mkBuf(data) {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b;
+  }
+  function percentile(arr, lo, hi) {
+    const step = Math.max(1, Math.floor(arr.length / 200000));
+    const s = []; for (let i = 0; i < arr.length; i += step) s.push(arr[i]);
+    s.sort((a, b) => a - b);
+    return [s[Math.floor(lo * (s.length - 1))], s[Math.floor(hi * (s.length - 1))]];
+  }
+  const fmt = (v, d = 2) => v.toFixed(d);
+
+  // z above which points are hidden (slider at max = nothing hidden)
+  function clipZ() {
+    const t = parseInt($('clip').value, 10) / 1000;
+    if (!S.bounds || t >= 1) return 1e30;
+    return S.bounds.lo[2] + (S.bounds.hi[2] - S.bounds.lo[2]) * t;
+  }
+  function updateClipLabel() {
+    const z = clipZ();
+    $('clipLbl').textContent = z > 1e29 ? 'Clip above z' : 'Clip above z = ' + z.toFixed(2);
+  }
+
+  function niceStep(x) {
+    for (const s of [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100]) if (s >= x) return s; return 200;
+  }
+
+  function buildScene() {
+    const c = S.cloud; if (!c) return;
+    const cap = parseInt($('cap').value, 10);
+    const stride = cap > 0 && c.n > cap ? Math.ceil(c.n / cap) : 1;
+    const nd = Math.ceil(c.n / stride);
+    const pos = new Float32Array(nd * 3), H = new Float32Array(nd), I = new Float32Array(nd);
+    const [zl, zh] = S.zr, [il, ih] = S.ir;
+    for (let k = 0, j = 0; k < c.n; k += stride, j++) {
+      pos[3 * j] = c.xyz[3 * k]; pos[3 * j + 1] = c.xyz[3 * k + 1]; pos[3 * j + 2] = c.xyz[3 * k + 2];
+      H[j] = (c.xyz[3 * k + 2] - zl) / Math.max(1e-6, zh - zl);
+      I[j] = c.intensity ? (c.intensity[k] - il) / Math.max(1e-6, ih - il) : 0.5;
+    }
+    if (S.bufs) S.bufs.forEach((b) => gl.deleteBuffer(b));
+    S.bufs = [mkBuf(pos), mkBuf(H), mkBuf(I)];
+    S.nDraw = nd;
+    $('sPts').textContent = nd.toLocaleString() + (nd < c.n ? ' of ' + c.n.toLocaleString() : '');
+
+    // grid at z = 0 and axes at the origin
+    const b = S.bounds, step = niceStep(S.ext / 20);
+    const x0 = Math.floor(b.lo[0] / step) * step, x1 = Math.ceil(b.hi[0] / step) * step;
+    const y0 = Math.floor(b.lo[1] / step) * step, y1 = Math.ceil(b.hi[1] / step) * step;
+    const L = [];
+    for (let x = x0; x <= x1 + 1e-6; x += step) L.push(x, y0, 0, x, y1, 0);
+    for (let y = y0; y <= y1 + 1e-6; y += step) L.push(x0, y, 0, x1, y, 0);
+    if (S.gridBuf) gl.deleteBuffer(S.gridBuf);
+    S.gridBuf = mkBuf(new Float32Array(L)); S.gridN = L.length / 3;
+    const al = Math.max(1, S.ext * 0.08);
+    if (S.axesBuf) gl.deleteBuffer(S.axesBuf);
+    S.axesBuf = mkBuf(new Float32Array([0, 0, 0, al, 0, 0, 0, 0, 0, 0, al, 0, 0, 0, 0, 0, 0, al]));
+    need();
+  }
+
+  function setCloud(cloud, name) {
+    if (!cloud.n) throw new Error('The file contains no valid points.');
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], xyz = cloud.xyz;
+    for (let i = 0; i < cloud.n; i++) for (let a = 0; a < 3; a++) {
+      const v = xyz[3 * i + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v;
+    }
+    S.cloud = cloud; S.bounds = { lo, hi }; S.name = name;
+    S.ext = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-3);
+    const z = new Float32Array(cloud.n); for (let i = 0; i < cloud.n; i++) z[i] = xyz[3 * i + 2];
+    S.zr = percentile(z, 0.01, 0.99);
+    S.ir = cloud.intensity ? percentile(cloud.intensity, 0.02, 0.98) : [0, 1];
+    $('sFile').textContent = name;
+    $('sExt').textContent = fmt(hi[0] - lo[0], 1) + ' × ' + fmt(hi[1] - lo[1], 1) + ' × ' + fmt(hi[2] - lo[2], 1) + ' m';
+    $('sZ').textContent = fmt(lo[2]) + ' … ' + fmt(hi[2]) + ' m';
+    $('empty').classList.add('hide');
+    $('clip').value = 1000; updateClipLabel();
+    buildScene();
+    setView('iso');
+  }
+
+  // ---- camera ------------------------------------------------------------------------
+  function setView(v) {
+    if (!S.bounds) return;
+    const b = S.bounds;
+    cam.target = [(b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2, (b.lo[2] + b.hi[2]) / 2];
+    cam.dist = S.ext * 1.3;
+    if (v === 'iso') { cam.yaw = -2.3; cam.pitch = 0.6; }
+    if (v === 'top') { cam.yaw = -Math.PI / 2; cam.pitch = 1.5607; cam.dist = S.ext * 1.1; }
+    if (v === 'side') { cam.yaw = -Math.PI / 2; cam.pitch = 0.0; }
+    if (v === 'front') { cam.yaw = 0; cam.pitch = 0.0; }
+    need();
+  }
+
+  function matrices() {
+    const w = canvas.width, h = canvas.height;
+    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+    const eye = [cam.target[0] + cam.dist * cp * Math.cos(cam.yaw),
+                 cam.target[1] + cam.dist * cp * Math.sin(cam.yaw),
+                 cam.target[2] + cam.dist * sp];
+    const view = m4.look(eye, cam.target, [0, 0, 1]);
+    const proj = m4.persp(55 * Math.PI / 180, w / h, Math.max(0.01, cam.dist * 0.01), cam.dist * 20 + S.ext * 4);
+    return { mvp: m4.mul(proj, view), view };
+  }
+
+  // ---- drawing -----------------------------------------------------------------------
+  function resize() {
+    const r = window.devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * r), h = Math.round(canvas.clientHeight * r);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; need(); }
+  }
+  function draw() {
+    resize();
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.055, 0.063, 0.078, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!S.bufs) return;
+    const { mvp } = matrices();
+    gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.useProgram(lnProg); gl.uniformMatrix4fv(loc.lMVP, false, mvp); gl.enableVertexAttribArray(loc.lPos);
+    if ($('grid').checked) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.gridBuf); gl.vertexAttribPointer(loc.lPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform4f(loc.lColor, 0.55, 0.6, 0.7, 0.22); gl.drawArrays(gl.LINES, 0, S.gridN);
+    }
+    gl.useProgram(ptProg);
+    gl.uniformMatrix4fv(loc.uMVP, false, mvp);
+    gl.uniform1f(loc.uSize, parseFloat($('size').value) * (window.devicePixelRatio || 1));
+    gl.uniform1i(loc.uMode, parseInt($('color').value, 10));
+    gl.uniform3f(loc.uFlat, 0.92, 0.94, 0.97);
+    gl.uniform1f(loc.uClip, clipZ());
+    gl.bindBuffer(gl.ARRAY_BUFFER, S.bufs[0]); gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, S.bufs[1]); gl.enableVertexAttribArray(loc.aH); gl.vertexAttribPointer(loc.aH, 1, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, S.bufs[2]); gl.enableVertexAttribArray(loc.aI); gl.vertexAttribPointer(loc.aI, 1, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.POINTS, 0, S.nDraw);
+
+    if ($('axes').checked) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(lnProg); gl.uniformMatrix4fv(loc.lMVP, false, mvp);
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.axesBuf); gl.enableVertexAttribArray(loc.lPos); gl.vertexAttribPointer(loc.lPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform4f(loc.lColor, 1.0, 0.42, 0.42, 1); gl.drawArrays(gl.LINES, 0, 2);
+      gl.uniform4f(loc.lColor, 0.42, 1.0, 0.54, 1); gl.drawArrays(gl.LINES, 2, 2);
+      gl.uniform4f(loc.lColor, 0.42, 0.71, 1.0, 1); gl.drawArrays(gl.LINES, 4, 2);
+    }
+  }
+  (function loop() { if (dirty) { dirty = false; draw(); } requestAnimationFrame(loop); })();
+  window.addEventListener('resize', need);
+
+  // ---- interaction -------------------------------------------------------------------
+  const ptrs = new Map(); let lastPinch = 0;
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); lastPinch = 0; });
+  canvas.addEventListener('pointerup', (e) => ptrs.delete(e.pointerId));
+  canvas.addEventListener('pointercancel', (e) => ptrs.delete(e.pointerId));
+  canvas.addEventListener('pointermove', (e) => {
+    const p = ptrs.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+    if (ptrs.size === 2) {                       // pinch zoom
+      const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (lastPinch) cam.dist *= lastPinch / d; lastPinch = d; need(); return;
+    }
+    if (e.buttons & 2 || e.shiftKey) {           // pan
+      const k = cam.dist * 0.0016 * (window.devicePixelRatio || 1) / (window.devicePixelRatio || 1);
+      const { view } = matrices();
+      const rx = view[0], ry = view[4], rz = view[8], ux = view[1], uy = view[5], uz = view[9];
+      for (let a = 0; a < 3; a++) cam.target[a] += (-dx * [rx, ry, rz][a] + dy * [ux, uy, uz][a]) * k;
+    } else {                                     // orbit
+      cam.yaw -= dx * 0.006; cam.pitch += dy * 0.006;
+      cam.pitch = Math.max(-1.5607, Math.min(1.5607, cam.pitch));
+    }
+    need();
+  });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.0012);
+    cam.dist = Math.max(S.ext * 0.001, Math.min(S.ext * 20, cam.dist)); need();
+  }, { passive: false });
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+    if (e.key === 'r' || e.key === 'R') setView('iso'); if (e.key === 't' || e.key === 'T') setView('top');
+  });
+
+  // ---- UI + loading ------------------------------------------------------------------
+  ['color', 'size', 'grid', 'axes', 'clip'].forEach((id) => $(id).addEventListener('input', () => { updateClipLabel(); need(); }));
+  $('cap').addEventListener('change', buildScene);
+  document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  $('openBtn').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); });
+
+  function loadBuffer(buf, name) {
+    $('msg').textContent = '';
+    try { setCloud(parsePCD(buf), name); }
+    catch (err) { $('msg').textContent = String(err.message || err); }
+  }
+  function loadFile(file) {
+    $('msg').textContent = 'Loading ' + file.name + ' …';
+    const fr = new FileReader();
+    fr.onload = () => setTimeout(() => loadBuffer(fr.result, file.name), 20);
+    fr.onerror = () => { $('msg').textContent = 'Could not read the file.'; };
+    fr.readAsArrayBuffer(file);
+  }
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; $('drop').classList.add('on'); });
+  window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').classList.remove('on'); } });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault(); dragDepth = 0; $('drop').classList.remove('on');
+    const f = e.dataTransfer.files[0]; if (f) loadFile(f);
+  });
+
+  // ?url=map.pcd (same-origin, e.g. python3 -m http.server in the folder holding the PCD)
+  const q = new URLSearchParams(location.search).get('url');
+  if (q) {
+    $('msg').textContent = 'Fetching ' + q + ' …';
+    fetch(q).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+      .then((b) => loadBuffer(b, q.split('/').pop()))
+      .catch((err) => { $('msg').textContent = 'Could not fetch ' + q + ': ' + err.message; });
+  }
+  window.__pcdViewer = { loadBuffer, setView, state: S, cam };
+})();
+</script>
+</body>
+</html>

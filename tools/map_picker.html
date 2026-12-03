@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map Goal Picker</title>
+<style>
+  :root { --bg:#0e1014; --panel:rgba(24,27,34,0.92); --line:rgba(255,255,255,0.10);
+          --text:#e6e8ec; --muted:#9aa1ad; --accent:#4cc2ff; --warn:#ffb454; --bad:#ff7a6b; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:crosshair; }
+  #panel { position:fixed; top:12px; left:12px; width:300px; max-height:calc(100% - 24px); overflow:auto;
+    padding:14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+  h1 { font-size:14px; margin:0 0 10px; font-weight:600; }
+  button, input { font:inherit; color:var(--text); background:rgba(255,255,255,0.07);
+    border:1px solid var(--line); border-radius:8px; padding:5px 8px; }
+  button { cursor:pointer; } button:hover { border-color:rgba(255,255,255,0.3); }
+  button.primary { background:var(--accent); color:#04202e; border-color:transparent; font-weight:600; width:100%; padding:8px; }
+  .row { display:flex; gap:6px; align-items:center; margin:8px 0; }
+  .row label { color:var(--muted); min-width:64px; }
+  .row input { width:80px; }
+  .muted { color:var(--muted); font-size:12px; }
+  #cmd { margin-top:8px; padding:8px; background:#000; border-radius:8px; font:12px ui-monospace,Menlo,Consolas,monospace;
+    word-break:break-all; min-height:34px; }
+  #status { margin-top:8px; font-size:12px; white-space:pre-wrap; }
+  .ok { color:#7ee2a8; } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
+  @media (max-width:560px) { #panel { width:calc(100% - 24px); } }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="panel">
+  <h1>Map Goal Picker</h1>
+  <button class="primary" id="openBtn">Open room.pgm and room.yaml…</button>
+  <input type="file" id="file" accept=".pgm,.yaml,.yml" multiple hidden>
+  <div class="muted" style="margin-top:6px">Select both files together, or drop them on the page.</div>
+  <div class="row"><label>origin x</label><input id="ox" value="0"><label style="min-width:auto">y</label><input id="oy" value="0"></div>
+  <div class="row"><label>resolution</label><input id="res" value="0.05"><span class="muted">m/cell</span></div>
+  <hr>
+  <div class="row"><label>robot x</label><input id="rx" placeholder="optional"><label style="min-width:auto">y</label><input id="ry" placeholder=""></div>
+  <div class="muted">Paste the "robot now" position from goal_ahead.py to see it on the map.</div>
+  <hr>
+  <div><b>Goal</b> <span class="muted">(click on the map)</span></div>
+  <div id="goal" class="muted">none yet</div>
+  <div id="cmd"></div>
+  <button id="copyBtn" style="margin-top:6px;width:100%">Copy command</button>
+  <div id="status"></div>
+  <hr>
+  <div class="muted">Mouse: <span id="hover">–</span><br>Wheel: zoom · Drag: pan · Grid: 1 m, labels every 2 m<br>
+  The blue cross is the map origin, where mapping started.</div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  const M = { w: 0, h: 0, data: null, img: null };          // map grid
+  const V = { s: 1, tx: 0, ty: 0 };                          // view: screen = cell * s + t
+  let goal = null;
+
+  const num = (id) => parseFloat($(id).value);
+  const res = () => num('res') || 0.05;
+  // cell (column c, row r; row 0 = top of the image) <-> world (x right, y up)
+  const toWorld = (c, r) => [num('ox') + (c + 0.5) * res(), num('oy') + (M.h - 1 - r + 0.5) * res()];
+  const toCell = (x, y) => [(x - num('ox')) / res() - 0.5, M.h - 1 - ((y - num('oy')) / res() - 0.5)];
+  const screenToCell = (sx, sy) => [(sx - V.tx) / V.s, (sy - V.ty) / V.s];
+  const cellToScreen = (c, r) => [c * V.s + V.tx, r * V.s + V.ty];
+
+  function parsePGM(buf) {
+    const b = new Uint8Array(buf); let pos = 0; const tok = [];
+    while (tok.length < 4 && pos < b.length) {
+      while (pos < b.length && /\s/.test(String.fromCharCode(b[pos]))) pos++;
+      if (b[pos] === 35) { while (pos < b.length && b[pos] !== 10) pos++; continue; }   // comment
+      let t = ''; while (pos < b.length && !/\s/.test(String.fromCharCode(b[pos]))) t += String.fromCharCode(b[pos++]);
+      tok.push(t);
+    }
+    if (tok[0] !== 'P5') throw new Error('Not a binary PGM (P5) file.');
+    const w = +tok[1], h = +tok[2]; pos++;                   // one whitespace after maxval
+    return { w, h, data: b.subarray(pos, pos + w * h) };
+  }
+  function parseYaml(text) {
+    const res = text.match(/resolution:\s*([-\d.eE]+)/), org = text.match(/origin:\s*\[\s*([-\d.eE]+)\s*,\s*([-\d.eE]+)/);
+    if (res) $('res').value = res[1];
+    if (org) { $('ox').value = org[1]; $('oy').value = org[2]; }
+  }
+  function setMap(p) {
+    M.w = p.w; M.h = p.h; M.data = p.data;
+    const off = document.createElement('canvas'); off.width = p.w; off.height = p.h;
+    const id = off.getContext('2d').createImageData(p.w, p.h);
+    for (let i = 0; i < p.w * p.h; i++) {
+      const v = p.data[i];
+      const [r, g, bl] = v < 50 ? [20, 20, 24] : v > 250 ? [236, 238, 242] : [120, 126, 136];
+      id.data[4 * i] = r; id.data[4 * i + 1] = g; id.data[4 * i + 2] = bl; id.data[4 * i + 3] = 255;
+    }
+    off.getContext('2d').putImageData(id, 0, 0); M.img = off;
+    fit(); draw();
+  }
+  function fit() {
+    // fit in the space to the right of the panel (or below it on narrow screens)
+    const d = window.devicePixelRatio || 1, r = $('panel').getBoundingClientRect();
+    const narrow = cv.clientWidth < 560;
+    const left = narrow ? 0 : (r.right + 12) * d, top = narrow ? (r.bottom + 12) * d : 0;
+    const W = cv.width - left, H = cv.height - top;
+    V.s = Math.min(W / M.w, H / M.h) * 0.94;
+    V.tx = left + (W - M.w * V.s) / 2; V.ty = top + (H - M.h * V.s) / 2;
+  }
+  const cellValue = (c, r) => {
+    c = Math.floor(c); r = Math.floor(r);
+    if (!M.data || c < 0 || r < 0 || c >= M.w || r >= M.h) return null;
+    return M.data[r * M.w + c];
+  };
+  const kind = (v) => v === null ? 'outside the map' : v < 50 ? 'wall / obstacle' : v > 250 ? 'free' : 'unknown';
+  // distance (m) from a world point to the nearest occupied cell, searched up to 1.5 m
+  function clearance(x, y) {
+    const [c0, r0] = toCell(x, y), R = Math.ceil(1.5 / res()); let best = Infinity;
+    for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
+      const v = cellValue(c0 + dc, r0 + dr);
+      if (v !== null && v < 50) best = Math.min(best, Math.hypot(dc, dr) * res());
+    }
+    return best;
+  }
+
+  function resize() {
+    const d = window.devicePixelRatio || 1;
+    cv.width = Math.round(cv.clientWidth * d); cv.height = Math.round(cv.clientHeight * d); draw();
+  }
+  function draw() {
+    const d = window.devicePixelRatio || 1;
+    ctx.fillStyle = '#0e1014'; ctx.fillRect(0, 0, cv.width, cv.height);
+    if (!M.img) {
+      ctx.fillStyle = '#9aa1ad'; ctx.font = `${15 * d}px system-ui`; ctx.textAlign = 'center';
+      ctx.fillText('Open or drop room.pgm and room.yaml', cv.width / 2, cv.height / 2); return;
+    }
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(M.img, V.tx, V.ty, M.w * V.s, M.h * V.s);
+    // 1 m grid in world coordinates
+    const [x0, y1] = toWorld(0, 0), [x1, y0] = toWorld(M.w - 1, M.h - 1);
+    ctx.lineWidth = 1; ctx.font = `${11 * d}px system-ui`; ctx.textAlign = 'left';
+    for (let x = Math.ceil(x0); x <= x1; x++) {
+      const [sx] = cellToScreen(...toCell(x, 0));
+      ctx.strokeStyle = x % 2 === 0 ? 'rgba(76,194,255,0.30)' : 'rgba(76,194,255,0.12)';
+      ctx.beginPath(); ctx.moveTo(sx, V.ty); ctx.lineTo(sx, V.ty + M.h * V.s); ctx.stroke();
+      if (x % 2 === 0) { ctx.fillStyle = '#4cc2ff'; ctx.fillText('x ' + x, sx + 3, V.ty + 12 * d); }
+    }
+    for (let y = Math.ceil(y0); y <= y1; y++) {
+      const [, sy] = cellToScreen(...toCell(0, y));
+      ctx.strokeStyle = y % 2 === 0 ? 'rgba(76,194,255,0.30)' : 'rgba(76,194,255,0.12)';
+      ctx.beginPath(); ctx.moveTo(V.tx, sy); ctx.lineTo(V.tx + M.w * V.s, sy); ctx.stroke();
+      if (y % 2 === 0) { ctx.fillStyle = '#4cc2ff'; ctx.fillText('y ' + y, V.tx + 3, sy - 3); }
+    }
+    // origin cross
+    const [ox, oy] = cellToScreen(...toCell(0, 0));
+    ctx.strokeStyle = '#4cc2ff'; ctx.lineWidth = 2 * d;
+    ctx.beginPath(); ctx.moveTo(ox - 8 * d, oy); ctx.lineTo(ox + 8 * d, oy); ctx.moveTo(ox, oy - 8 * d); ctx.lineTo(ox, oy + 8 * d); ctx.stroke();
+    // robot
+    const rx = num('rx'), ry = num('ry'); let robot = null;
+    if (isFinite(rx) && isFinite(ry)) {
+      robot = cellToScreen(...toCell(rx, ry));
+      ctx.fillStyle = '#7ee2a8'; ctx.beginPath(); ctx.arc(robot[0], robot[1], 6 * d, 0, 7); ctx.fill();
+      ctx.fillText('robot', robot[0] + 9 * d, robot[1] + 4 * d);
+    }
+    // goal
+    if (goal) {
+      const [gx, gy] = cellToScreen(...toCell(goal[0], goal[1]));
+      if (robot) { ctx.strokeStyle = 'rgba(255,180,84,0.6)'; ctx.setLineDash([5 * d, 5 * d]); ctx.lineWidth = 1.5 * d;
+        ctx.beginPath(); ctx.moveTo(robot[0], robot[1]); ctx.lineTo(gx, gy); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.fillStyle = '#ffb454'; ctx.beginPath(); ctx.arc(gx, gy, 7 * d, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffb454'; ctx.fillText('goal', gx + 10 * d, gy + 4 * d);
+    }
+  }
+
+  function setGoal(x, y) {
+    goal = [x, y];
+    const X = x.toFixed(2), Y = y.toFixed(2);
+    $('goal').textContent = `x ${X}, y ${Y}`;
+    $('cmd').textContent = `python3 ~/g1_ws/src/g1_autonomy/tools/goal_ahead.py --map ${X} ${Y}`;
+    const [c, r] = toCell(x, y), v = cellValue(c, r), clr = clearance(x, y);
+    let msg, cls;
+    if (v === null) { msg = 'Outside the map: pick another spot.'; cls = 'bad'; }
+    else if (v < 50) { msg = 'On a wall or obstacle: pick another spot.'; cls = 'bad'; }
+    else if (clr < 0.35) { msg = `Only ${clr.toFixed(2)} m from a wall/obstacle: the robot (0.45 m wide) cannot stand there. Pick a spot at least 0.5 m away.`; cls = 'bad'; }
+    else if (clr < 0.7) { msg = `${clr.toFixed(2)} m from the nearest wall/obstacle. Fine if the wall is to the side; if the robot must walk towards it, it stops 0.6-1.0 m short (still counts as reached within 0.5 m).`; cls = 'warn'; }
+    else { msg = `On ${kind(v)} floor, ${clr >= 1.5 ? 'at least 1.5' : clr.toFixed(2)} m from walls.`; cls = 'ok'; }
+    const rx = num('rx'), ry = num('ry');
+    if (isFinite(rx) && isFinite(ry)) msg += `\nStraight-line distance from the robot: ${Math.hypot(x - rx, y - ry).toFixed(2)} m.`;
+    $('status').textContent = msg; $('status').className = cls;
+    draw();
+  }
+
+  // interaction
+  let drag = null, moved = false;
+  cv.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; moved = false; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', (e) => {
+    const d = window.devicePixelRatio || 1;
+    if (M.data) {
+      const [c, r] = screenToCell(e.clientX * d, e.clientY * d), [x, y] = toWorld(Math.floor(c), Math.floor(r));
+      $('hover').textContent = `x ${x.toFixed(2)}, y ${y.toFixed(2)} (${kind(cellValue(c, r))})`;
+    }
+    if (!drag) return;
+    const dx = (e.clientX - drag.x) * d, dy = (e.clientY - drag.y) * d;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    V.tx += dx; V.ty += dy; drag = { x: e.clientX, y: e.clientY }; draw();
+  });
+  cv.addEventListener('pointerup', (e) => {
+    const d = window.devicePixelRatio || 1;
+    if (drag && !moved && M.data) {
+      const [c, r] = screenToCell(e.clientX * d, e.clientY * d);
+      const [x, y] = toWorld(Math.floor(c), Math.floor(r)); setGoal(x, y);
+    }
+    drag = null;
+  });
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault(); const d = window.devicePixelRatio || 1;
+    const k = Math.exp(-e.deltaY * 0.0015), mx = e.clientX * d, my = e.clientY * d;
+    V.tx = mx - (mx - V.tx) * k; V.ty = my - (my - V.ty) * k; V.s *= k; draw();
+  }, { passive: false });
+  ['rx', 'ry', 'ox', 'oy', 'res'].forEach((id) => $(id).addEventListener('input', () => { if (goal) setGoal(goal[0], goal[1]); else draw(); }));
+  $('copyBtn').addEventListener('click', () => {
+    const t = $('cmd').textContent; if (!t) return;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(
+      () => { $('copyBtn').textContent = 'Copied'; setTimeout(() => { $('copyBtn').textContent = 'Copy command'; }, 1200); },
+      () => { const r = document.createRange(); r.selectNodeContents($('cmd')); getSelection().removeAllRanges(); getSelection().addRange(r); });
+  });
+
+  // loading
+  function loadFiles(files) {
+    const list = Array.from(files), y = list.find((f) => /\.ya?ml$/i.test(f.name)), p = list.find((f) => /\.pgm$/i.test(f.name));
+    const next = () => { if (p) p.arrayBuffer().then((b) => { try { setMap(parsePGM(b)); } catch (err) { $('status').textContent = err.message; $('status').className = 'bad'; } }); };
+    if (y) y.text().then((t) => { parseYaml(t); next(); }); else next();
+  }
+  $('openBtn').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', (e) => loadFiles(e.target.files));
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => { e.preventDefault(); loadFiles(e.dataTransfer.files); });
+  // ?map=room (same folder, served over http) loads room.yaml + room.pgm
+  const q = new URLSearchParams(location.search).get('map');
+  if (q) fetch(q + '.yaml').then((r) => r.text()).then(parseYaml)
+    .then(() => fetch(q + '.pgm')).then((r) => r.arrayBuffer()).then((b) => setMap(parsePGM(b))).catch((err) => { $('status').textContent = String(err); });
+  window.addEventListener('resize', resize); resize();
+  window.__picker = { setGoal, state: V };
+})();
+</script>
+</body>
+</html>

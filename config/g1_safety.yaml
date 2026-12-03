@@ -1,0 +1,54 @@
+# Parameters for cmd_vel_bridge and obstacle_guard.
+cmd_vel_bridge:
+  ros__parameters:
+    rate_hz: 10.0           # Move() 10 times a second
+    cmd_timeout: 0.5        # s without cmd_vel -> ramp to zero
+    command_duration: 0.5   # unused: Move() makes the robot keep a command up to 1 s
+    auto_start: false       # true = call LocoClient.Start() when armed
+    # Conservative first-test limits. Raise gradually.
+    max_vx: 0.40            # step 1 of the speed-up (was 0.20); raise after stop tests
+    min_vx: -0.15
+    max_vy: 0.20
+    max_wz: 0.50
+    acc_xy: 0.40
+    dec_xy: 1.00
+    acc_wz: 0.80
+    dec_wz: 1.60
+
+obstacle_guard:
+  ros__parameters:
+    cloud_topic: /g1/points_base   # from slam_adapter, already in base_link
+    body_in_base_xyz: [0.0, 0.0, 0.0]
+    body_in_base_rpy: [0.0, 0.0, 0.0]
+    cmd_in: /cmd_vel
+    cmd_out: /cmd_vel_guarded
+    stop_dist: 1.00         # m from base origin: translation forced to zero.
+                            # Must stay above ~0.9 m: closer objects are not seen reliably.
+    stop_hold: 8.0          # s translation stays blocked after the last obstacle inside stop_dist
+    slow_dist: 1.80         # m: linear slow-down between stop_dist and here
+    half_width: 0.30        # m half-width of the swept corridor (robot 0.45 m wide -> 0.225 + 7.5 cm; was 0.40)
+    z_min: 0.12             # m above floor (base_link is on the floor)
+    z_max: 1.50
+    min_range: 0.30         # ignore points this close (robot body)
+    # depth camera (used only while its frames arrive; otherwise stop_dist above applies)
+    depth_topic: /g1/depth_points_base
+    stop_dist_near: 0.60    # m from base origin when the depth camera covers the near zone
+    stop_hold_near: 3.0
+    reaction_time: 0.8      # s; stop/slow distances grow by speed x this (estimate, check in tests)
+    min_move_speed: 0.12    # m/s; the G1 steps in place below ~0.1, so slow-downs keep this
+    depth_z_min: 0.06
+    cloud_window: 0.6       # s of recent clouds merged (single frames are sparse)
+    cloud_timeout: 1.0      # s: stale cloud -> block translation (tune to the cloud rate)
+    cmd_timeout: 0.5
+    rate_hz: 20.0
+
+depth_obstacles:
+  ros__parameters:
+    cam_height: 1.181          # from tools/depth_probe.py (2 Dec)
+    cam_tilt_down_deg: 49.9
+    cam_roll_deg: 0.6
+    cam_x: 0.05                # camera ahead of base_link; estimate
+    z_min: 0.06
+    z_max: 1.5
+    body_x: 0.50               # ignore own legs/arms in front of the body
+    body_half_width: 0.50      # wider than the guard strip (0.30): swinging arms (2 Dec)
