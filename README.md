@@ -5,10 +5,15 @@ walking controller. The robot localizes in a saved 3D map, plans a path with Nav
 0.4 m/s, and stops or slows for obstacles seen by its head LiDAR and depth camera. A browser
 dashboard shows the live 3D view, tracks people, and lets you send goals with a click.
 
-![Live dashboard on the robot](docs/images/live_dashboard_image.png)
+<p align="center">
+  <img src="docs/images/g1_robot.jpg" alt="Unitree G1 EDU between two stools during the narrow-gap test" width="38%">
+  &nbsp;
+  <img src="docs/images/live_dashboard_image.png" alt="Live dashboard on the robot" width="58%">
+</p>
 
-*The dashboard on the real robot after reaching a goal (top view): saved 3D map and live LiDAR
-coloured by height, the walked trail in amber, objects that are not in the map, and the front camera.*
+*Left: the Unitree G1 EDU during the 0.9 m gap test. Right: the dashboard on the real robot after
+reaching a goal (top view): saved 3D map and live LiDAR coloured by height, the walked trail in
+amber, objects that are not in the map, and the front camera.*
 
 > **Design rule:** nothing on the robot is modified. This package only *uses* Unitree's existing
 > functions (SLAM service, walking API, video service) through their public interfaces. No Unitree
