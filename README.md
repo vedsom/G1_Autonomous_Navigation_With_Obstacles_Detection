@@ -5,7 +5,7 @@ walking controller. The robot localizes in a saved 3D map, plans a path with Nav
 0.4 m/s, and stops or slows for obstacles seen by its head LiDAR and depth camera. A browser
 dashboard shows the live 3D view, tracks people, and lets you send goals with a click.
 
-![Live dashboard on the robot](docs/images/live_map.jpg)
+![Live dashboard on the robot](docs/images/live_dashboard_image.png)
 
 *The dashboard on the real robot after reaching a goal (top view): saved 3D map and live LiDAR
 coloured by height, the walked trail in amber, objects that are not in the map, and the front camera.*
