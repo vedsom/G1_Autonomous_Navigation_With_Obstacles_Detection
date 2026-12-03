@@ -37,7 +37,6 @@ amber, objects that are not in the map, and the front camera.*
 - [Tools](#tools)
 - [Repository layout](#repository-layout)
 - [Troubleshooting](#troubleshooting)
-- [Known limitations and next steps](#known-limitations-and-next-steps)
 
 ---
 
@@ -380,13 +379,3 @@ docs/                   runbook, development log, images
 | Live points don't line up with the map | Relocalize with a better guess |
 
 More detail in [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
-
-## Known limitations and next steps
-
-- Hesitates (turns on the spot ~15 s) before very tight gaps: the planner likely flips between two
-  routes; `tools/plan_watch.py` is there to confirm.
-- People are only labelled once they walk; someone standing still shows as "Object".
-- No dynamic re-planning around a person standing in a corridor beyond the guard stop and retries.
-- Tested in one office floor on one robot; numbers in `config/` are for that robot.
-- Next: low-box test with the depth camera, a person crossing the path, a gap off to one side,
-  goals near walls, longer multi-room routes.
