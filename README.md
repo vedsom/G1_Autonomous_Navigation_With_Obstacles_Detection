@@ -5,10 +5,10 @@ walking controller. The robot localizes in a saved 3D map, plans a path with Nav
 0.4 m/s, and stops or slows for obstacles seen by its head LiDAR and depth camera. A browser
 dashboard shows the live 3D view, tracks people, and lets you send goals with a click.
 
-![Live 3D view on the robot](docs/images/live_map.jpg)
+![Live dashboard on the robot](docs/images/live_map.jpg)
 
-*Live view from the robot: saved 3D map and live LiDAR coloured by height, depth-camera obstacles in
-magenta, the robot at the centre.*
+*The dashboard on the real robot after reaching a goal (top view): saved 3D map and live LiDAR
+coloured by height, the walked trail in amber, objects that are not in the map, and the front camera.*
 
 > **Design rule:** nothing on the robot is modified. This package only *uses* Unitree's existing
 > functions (SLAM service, walking API, video service) through their public interfaces. No Unitree
@@ -155,7 +155,7 @@ for ROS 2 Foxy):
 
 ```bash
 mkdir -p ~/g1_ws/src && cd ~/g1_ws/src
-git clone https://github.com/<your-account>/G1_Autonomous_Navigation_with_Obstacles_Detection.git
+git clone https://github.com/vedsom/G1_Autonomous_Navigation_With_Obstacles_Detection.git
 cd ~/g1_ws
 source /opt/ros/foxy/setup.bash
 colcon build --packages-select g1_autonomy
